@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SortFlow Board</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #1a2332;
+      --ink: #e7ecf3;
+      --muted: #8b9bb4;
+      --accent: #3d9cf0;
+      --ok: #3ecf8e;
+      --warn: #f0b429;
+      --bad: #f07178;
+      --line: #2a3648;
+      --font-display: "IBM Plex Sans", "Segoe UI", sans-serif;
+      --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      font-family: var(--font-display);
+      background:
+        radial-gradient(1200px 600px at 10% -10%, #1c3a5a 0%, transparent 55%),
+        radial-gradient(900px 500px at 100% 0%, #243018 0%, transparent 50%),
+        var(--bg);
+    }
+    header {
+      padding: 1.25rem 1.5rem 0.75rem;
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      align-items: baseline;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    header h1 {
+      margin: 0;
+      font-size: 1.6rem;
+      letter-spacing: -0.02em;
+      font-weight: 650;
+    }
+    header .sub { color: var(--muted); font-size: 0.95rem; }
+    #status {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      padding: 0.25rem 0.6rem;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+    }
+    #status.live { color: var(--ok); border-color: #2a6b4e; }
+    #status.dead { color: var(--bad); border-color: #6b2a32; }
+    main {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 1rem;
+      padding: 1rem 1.5rem 2rem;
+    }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+    section {
+      background: color-mix(in srgb, var(--panel) 88%, transparent);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+      min-height: 280px;
+    }
+    section h2 {
+      margin: 0 0 0.75rem;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 0.4rem 0.35rem; border-bottom: 1px solid var(--line); }
+    th { color: var(--muted); font-weight: 500; font-size: 0.75rem; text-transform: uppercase; }
+    .state { font-family: var(--font-mono); font-size: 0.8rem; }
+    .SUCCEEDED, .BYPASSED_OK { color: var(--ok); }
+    .RUNNING, .DISPATCHED, .WAITING_DEPS { color: var(--accent); }
+    .FAILED, .QUARANTINED, .TIMED_OUT { color: var(--bad); }
+    .HELD { color: var(--warn); }
+    #events {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      max-height: 420px;
+      overflow: auto;
+      white-space: pre-wrap;
+      line-height: 1.45;
+      color: #c5d0e0;
+    }
+    .actions button {
+      background: transparent;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 0.2rem 0.45rem;
+      margin-right: 0.25rem;
+      cursor: pointer;
+      font-size: 0.75rem;
+    }
+    .actions button:hover { border-color: var(--accent); color: var(--accent); }
+    .empty { color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SortFlow Board</h1>
+    <div class="sub">Live DAG ops · quarantine triage · SSE</div>
+    <div id="status" class="dead">connecting…</div>
+  </header>
+  <main>
+    <section>
+      <h2>Active parcels</h2>
+      <div id="runs"><p class="empty">Waiting for Engine…</p></div>
+    </section>
+    <section>
+      <h2>Quarantine</h2>
+      <div id="quarantine"><p class="empty">None</p></div>
+    </section>
+    <section>
+      <h2>Signals</h2>
+      <div id="signals"><p class="empty">None</p></div>
+    </section>
+    <section>
+      <h2>Event stream</h2>
+      <div id="events"></div>
+    </section>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const hub = params.get("hub") || (location.origin.includes(":8090")
+      ? "http://127.0.0.1:8080"
+      : location.origin);
+    const token = params.get("token") || "dev";
+    const headers = { "Authorization": "Bearer " + token };
+
+    const statusEl = document.getElementById("status");
+    const eventsEl = document.getElementById("events");
+
+    function renderRuns(items) {
+      const active = items.filter(r => r.state !== "QUARANTINED");
+      const q = items.filter(r => r.state === "QUARANTINED");
+      document.getElementById("runs").innerHTML = table(active);
+      document.getElementById("quarantine").innerHTML = q.length
+        ? table(q, true)
+        : '<p class="empty">None</p>';
+    }
+
+    function table(items, triage) {
+      if (!items.length) return '<p class="empty">None</p>';
+      const rows = items.map(r => {
+        const actions = triage
+          ? `<span class="actions">
+               <button data-act="bypass" data-id="${r.parcel_run_id}">Bypass</button>
+               <button data-act="rerun" data-id="${r.parcel_run_id}">Rerun</button>
+             </span>`
+          : "";
+        return `<tr>
+          <td>${r.parcel_run_id}</td>
+          <td>${r.parcel_id || r.name || ""}</td>
+          <td class="state ${r.state}">${r.state}</td>
+          <td>${r.attempts ?? ""}</td>
+          <td>${actions}</td>
+        </tr>`;
+      }).join("");
+      return `<table>
+        <thead><tr><th>Run</th><th>Parcel</th><th>State</th><th>Try</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+    }
+
+    async function refresh() {
+      try {
+        const [runsRes, sigRes] = await Promise.all([
+          fetch(hub + "/api/v1/board/runs", { headers }),
+          fetch(hub + "/api/v1/board/signals", { headers }),
+        ]);
+        if (runsRes.ok) {
+          const data = await runsRes.json();
+          renderRuns(data.items || []);
+        }
+        if (sigRes.ok) {
+          const data = await sigRes.json();
+          const items = data.items || [];
+          document.getElementById("signals").innerHTML = items.length
+            ? `<table><thead><tr><th>Signal</th><th>Bdate</th></tr></thead><tbody>` +
+              items.map(s => `<tr><td>${s.name}</td><td>${s.bdate || ""}</td></tr>`).join("") +
+              `</tbody></table>`
+            : '<p class="empty">None</p>';
+        }
+      } catch (e) {
+        /* ignore poll errors while SSE reconnects */
+      }
+    }
+
+    document.body.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("button[data-act]");
+      if (!btn) return;
+      const id = btn.getAttribute("data-id");
+      const act = btn.getAttribute("data-act");
+      await fetch(hub + "/api/v1/runs/" + id + "/actions/" + act, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "board" }),
+      });
+      refresh();
+    });
+
+    function connectSSE() {
+      const es = new EventSource(hub + "/api/v1/events/stream?token=" + encodeURIComponent(token));
+      es.onopen = () => {
+        statusEl.textContent = "live";
+        statusEl.className = "live";
+      };
+      es.onerror = () => {
+        statusEl.textContent = "reconnecting…";
+        statusEl.className = "dead";
+      };
+      es.onmessage = (msg) => appendEvent(msg.data);
+      ["parcel.state_changed", "signal.emitted", "quarantine.entered",
+       "runner.online", "heartbeat", "gitops.deployed"].forEach(type => {
+        es.addEventListener(type, (msg) => appendEvent(msg.data));
+      });
+    }
+
+    function appendEvent(raw) {
+      try {
+        const ev = JSON.parse(raw);
+        if (ev.type === "heartbeat") return;
+        const line = `[${new Date((ev.ts || Date.now() / 1000) * 1000).toLocaleTimeString()}] ${ev.type} ${JSON.stringify(ev)}\n`;
+        eventsEl.textContent = (line + eventsEl.textContent).slice(0, 12000);
+        if (ev.type === "parcel.state_changed" || ev.type === "signal.emitted") refresh();
+      } catch (e) {
+        eventsEl.textContent = raw + "\n" + eventsEl.textContent;
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 4000);
+    connectSSE();
+  </script>
+</body>
+</html>

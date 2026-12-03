@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sortflow"
-version = "0.2.0"
-description = "SortFlow — Jobs-as-Code workload orchestration (Phase 2 control-plane skeleton)"
+version = "0.3.0"
+description = "SortFlow — Jobs-as-Code workload orchestration (Phase 3 ops surface)"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary" }
@@ -26,10 +26,14 @@ sf-validate = "sortflow.compiler:main"
 sf-hub = "sortflow.services.hub.main:main"
 sf-engine = "sortflow.services.engine.main:main"
 sf-runner = "sortflow.services.runner.main:main"
+sf-gitops = "sortflow.gitops.main:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["sortflow*"]
+
+[tool.setuptools.package-data]
+sortflow = ["board/static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

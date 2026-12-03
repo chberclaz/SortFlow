@@ -25,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
         api_port=args.api_port if args.api_port is not None else cfg.api_port,
         tick_seconds=cfg.tick_seconds,
         token=cfg.token,
+        vault_file=cfg.vault_file,
     )
     print(
         f"sf-engine listening runners={cfg.host}:{cfg.runner_port} "

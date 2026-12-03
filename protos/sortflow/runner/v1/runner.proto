@@ -1,0 +1,88 @@
+syntax = "proto3";
+package sortflow.runner.v1;
+
+// Engine <-> Runner control plane (Phase 1 contract stub).
+// Deployable services land in Phase 2; this file documents the wire contract.
+
+service RunnerControlService {
+  // Persistent control channel for heartbeats, task dispatch, and cancellation
+  rpc Connect(stream RunnerEvent) returns (stream EngineDirective);
+  // Chunked log streaming from Runner to Engine/Hub
+  rpc StreamLogs(stream LogChunk) returns (LogAck);
+}
+
+message EngineDirective {
+  oneof directive {
+    DispatchParcelRequest dispatch = 1;
+    KillParcelRequest kill = 2;
+    PingRequest ping = 3;
+  }
+}
+
+message DispatchParcelRequest {
+  string parcel_run_id = 1;
+  string task_type = 2; // "shell" | "watcher" | "gate.mft" | "gate.k8s" | "gate.sap"
+  string command = 3;
+  string run_as = 4;
+  map<string, string> env_vars = 5; // Includes decrypted Vault secrets
+  int32 timeout_seconds = 6;
+  WatcherSpec watcher = 7;
+}
+
+message KillParcelRequest {
+  string parcel_run_id = 1;
+  int32 grace_seconds = 2;
+}
+
+message PingRequest {
+  string nonce = 1;
+}
+
+message WatcherSpec {
+  string path = 1;
+  string mode = 2; // CREATE | MODIFY | DELETE
+  int64 min_size_bytes = 3;
+  int32 stable_for_seconds = 4;
+  int32 poll_interval_seconds = 5;
+  int32 timeout_seconds = 6;
+}
+
+message RunnerEvent {
+  oneof event {
+    Heartbeat heartbeat = 1;
+    ParcelStarted started = 2;
+    ParcelCompleted completed = 3;
+  }
+}
+
+message Heartbeat {
+  string runner_id = 1;
+  double cpu_load = 2;
+  int64 timestamp_unix_ms = 3;
+}
+
+message ParcelStarted {
+  string parcel_run_id = 1;
+  int64 started_unix_ms = 2;
+}
+
+message ParcelCompleted {
+  string parcel_run_id = 1;
+  int32 exit_code = 2;
+  string status = 3; // "SUCCEEDED" | "FAILED" | "TIMED_OUT" | "KILLED"
+  string error_message = 4;
+  int64 duration_ms = 5;
+}
+
+message LogChunk {
+  string parcel_run_id = 1;
+  int32 attempt = 2;
+  string stream = 3; // "stdout" | "stderr"
+  bytes data = 4;
+  bool eof = 5;
+}
+
+message LogAck {
+  string parcel_run_id = 1;
+  int64 bytes_received = 2;
+}

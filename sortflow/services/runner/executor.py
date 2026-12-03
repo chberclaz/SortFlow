@@ -1,29 +1,33 @@
-"""Local parcel executor for the Runner skeleton."""
+"""Local parcel executor — shell spawn + Gate plugin dispatch."""
 
 from __future__ import annotations
 
 import os
 import subprocess
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
-from sortflow.interfaces.gate import NullGate
+from sortflow.gates.registry import GateRegistry, default_registry
 
 
 class LocalExecutor:
-    """Spawn shell parcels; route non-shell types to Gate stubs."""
+    """Spawn shell parcels; route non-shell types through Gate plugins."""
 
-    def __init__(self, work_dir: str = ".") -> None:
+    def __init__(
+        self,
+        work_dir: str = ".",
+        gates: Optional[GateRegistry] = None,
+    ) -> None:
         self.work_dir = work_dir
-        self.gate = NullGate()
+        self.gates = gates or default_registry()
 
     def execute(self, dispatch: Dict[str, Any]) -> Dict[str, Any]:
         task_type = dispatch.get("task_type") or "shell"
         parcel_run_id = dispatch["parcel_run_id"]
         started = time.time()
 
-        if task_type != "shell":
-            result = self.gate.execute(parcel_run_id, dispatch)
+        if task_type != "shell" and not task_type.startswith("watcher"):
+            result = self.gates.execute(parcel_run_id, dispatch)
             result.setdefault("duration_ms", int((time.time() - started) * 1000))
             return result
 

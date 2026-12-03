@@ -1,0 +1,3 @@
+secrets:
+  fin_oracle_prod_pw: "example-not-for-prod"
+  slack_webhook: "https://hooks.example/stub"

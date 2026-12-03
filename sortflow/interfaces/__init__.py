@@ -1,4 +1,4 @@
-"""Thin Phase 2 interfaces for Board, Vault, and Gate (full impl in Phase 3)."""
+"""Board / Vault / Gate interfaces (Phase 3 implementations live under sortflow.board/vault/gates)."""
 
 from sortflow.interfaces.board import BoardInterface, NullBoard
 from sortflow.interfaces.vault import VaultInterface, NullVault

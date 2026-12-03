@@ -10,13 +10,26 @@ import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
+from sortflow.board.sse import EventBus
 from sortflow.config import EngineConfig
 from sortflow.engine import ParcelRun, SortFlowMiniEngine
-from sortflow.interfaces.board import NullBoard
-from sortflow.interfaces.vault import NullVault
 from sortflow.services.protocol import decode_messages, send_msg
+from sortflow.vault.store import FileVault, MemoryVault, load_vault_from_env
+
+
+class _BoardAdapter:
+    """Adapt EventBus to the Phase 2 ``publish_event`` / ``snapshot`` surface."""
+
+    def __init__(self, bus: EventBus) -> None:
+        self.bus = bus
+
+    def publish_event(self, event: Dict[str, Any]) -> None:
+        self.bus.publish(event)
+
+    def snapshot(self) -> list:
+        return self.bus.snapshot()
 
 
 class _RunnerSession:
@@ -37,11 +50,22 @@ class _RunnerSession:
 class EngineRuntime:
     """In-process Engine that can be started as ``sf-engine``."""
 
-    def __init__(self, config: Optional[EngineConfig] = None) -> None:
+    def __init__(
+        self,
+        config: Optional[EngineConfig] = None,
+        vault: Optional[MemoryVault] = None,
+        event_bus: Optional[EventBus] = None,
+    ) -> None:
         self.config = config or EngineConfig.from_env()
         self.mini = SortFlowMiniEngine()
-        self.board = NullBoard()
-        self.vault = NullVault()
+        self.events = event_bus or EventBus()
+        self.board = _BoardAdapter(self.events)
+        if vault is not None:
+            self.vault = vault
+        elif self.config.vault_file:
+            self.vault = FileVault(self.config.vault_file)
+        else:
+            self.vault = load_vault_from_env()
         self.runners: Dict[str, _RunnerSession] = {}
         self._runners_lock = threading.Lock()
         self._pending_dispatch: Dict[str, str] = {}  # parcel_run_id -> runner_id
@@ -150,7 +174,9 @@ class EngineRuntime:
                     )
                     return
                 if parsed.path == "/v1/events":
-                    self._write(200, {"events": runtime.board.snapshot()})
+                    qs = parse_qs(parsed.query)
+                    after = int((qs.get("after_id") or ["0"])[0])
+                    self._write(200, {"events": runtime.events.snapshot(after_id=after)})
                     return
                 self._write(404, {"error": {"code": "SF_ERR_NOT_FOUND", "message": parsed.path}})
 
@@ -178,6 +204,12 @@ class EngineRuntime:
                         "env_vars": body.get("env_vars") or {},
                         "task_type": body.get("task_type") or "shell",
                         "timeout_seconds": int(body.get("timeout_seconds") or 0),
+                        # Gate plugin payloads (mft/k8s/sap/http/db)
+                        "mft": body.get("mft"),
+                        "k8s": body.get("k8s"),
+                        "sap": body.get("sap"),
+                        "http": body.get("http"),
+                        "db": body.get("db"),
                     }
                     runtime.mini.submit(run)
                     runtime.board.publish_event(
@@ -210,6 +242,11 @@ class EngineRuntime:
                             "env_vars": p.get("env") or {},
                             "task_type": p.get("type") or "shell",
                             "timeout_seconds": int(p.get("timeout_seconds") or 0),
+                            "mft": p.get("mft"),
+                            "k8s": p.get("k8s"),
+                            "sap": p.get("sap"),
+                            "http": p.get("http"),
+                            "db": p.get("db"),
                         }
                         runtime.mini.submit(run)
                         created.append(run_id)
@@ -339,13 +376,21 @@ class EngineRuntime:
             exit_code = int(msg.get("exit_code") or 0)
             if run_id in self.mini.runs:
                 self.mini.complete(run_id, exit_code)
+                state = self.mini.runs[run_id].state
                 self.board.publish_event(
                     {
                         "type": "parcel.state_changed",
                         "parcel_run_id": run_id,
-                        "state": self.mini.runs[run_id].state,
+                        "state": state,
                     }
                 )
+                if state == "QUARANTINED":
+                    self.board.publish_event(
+                        {
+                            "type": "quarantine.entered",
+                            "parcel_run_id": run_id,
+                        }
+                    )
             self._pending_dispatch.pop(run_id, None)
             return session
 
@@ -374,18 +419,33 @@ class EngineRuntime:
             session = self._pick_runner(preferred)
             if session is None:
                 continue
-            env = self.vault.inject_env(dict(meta.get("env_vars") or {}))
+            try:
+                env = self.vault.inject_env(dict(meta.get("env_vars") or {}))
+            except KeyError as exc:
+                self.board.publish_event(
+                    {
+                        "type": "parcel.state_changed",
+                        "parcel_run_id": run.run_id,
+                        "state": "WAITING_DEPS",
+                        "error": f"vault: {exc}",
+                    }
+                )
+                continue
+            dispatch_payload = {
+                "parcel_run_id": run.run_id,
+                "task_type": meta.get("task_type") or "shell",
+                "command": meta.get("command") or "/bin/true",
+                "run_as": meta.get("run_as") or "",
+                "env_vars": env,
+                "timeout_seconds": int(meta.get("timeout_seconds") or 0),
+            }
+            for gate_key in ("mft", "k8s", "sap", "http", "db"):
+                if meta.get(gate_key):
+                    dispatch_payload[gate_key] = meta[gate_key]
             directive = {
                 "type": "directive",
                 "directive": "dispatch",
-                "dispatch": {
-                    "parcel_run_id": run.run_id,
-                    "task_type": meta.get("task_type") or "shell",
-                    "command": meta.get("command") or "/bin/true",
-                    "run_as": meta.get("run_as") or "",
-                    "env_vars": env,
-                    "timeout_seconds": int(meta.get("timeout_seconds") or 0),
-                },
+                "dispatch": dispatch_payload,
             }
             try:
                 session.send(directive)

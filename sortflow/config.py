@@ -1,4 +1,4 @@
-"""Shared environment configuration for Phase 2 control-plane services."""
+"""Shared environment configuration for control-plane and ops services."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ class HubConfig:
     port: int = 8080
     token: str = "dev"
     engine_api_url: str = "http://127.0.0.1:9101"
+    vault_file: str = ""
+    gitops_root: str = ""
 
     @classmethod
     def from_env(cls) -> "HubConfig":
@@ -31,6 +33,8 @@ class HubConfig:
             port=_env_int("SF_HUB_PORT", 8080),
             token=_env("SF_TOKEN", "dev"),
             engine_api_url=_env("SF_ENGINE_API_URL", "http://127.0.0.1:9101"),
+            vault_file=_env("SF_VAULT_FILE", ""),
+            gitops_root=_env("SF_GITOPS_ROOT", ""),
         )
 
 
@@ -41,6 +45,7 @@ class EngineConfig:
     api_port: int = 9101  # Hub → Engine internal HTTP
     tick_seconds: float = 0.5
     token: str = "dev"
+    vault_file: str = ""
 
     @classmethod
     def from_env(cls) -> "EngineConfig":
@@ -50,6 +55,7 @@ class EngineConfig:
             api_port=_env_int("SF_ENGINE_API_PORT", 9101),
             tick_seconds=float(_env("SF_ENGINE_TICK", "0.5")),
             token=_env("SF_TOKEN", "dev"),
+            vault_file=_env("SF_VAULT_FILE", ""),
         )
 
 

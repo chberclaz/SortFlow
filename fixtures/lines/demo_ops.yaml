@@ -1,0 +1,26 @@
+apiVersion: sortflow/v1
+kind: Line
+metadata:
+  name: Demo_Ops
+  tags: ["phase3", "gitops"]
+defaults:
+  run_as: svc_ops
+  retries:
+    max_attempts: 1
+parcels:
+  - id: http_health
+    type: gate.http
+    runner: srv-local-01
+    http:
+      url: stub://health
+      method: GET
+      expect_status: 200
+    on_success:
+      emit_signals: ["HEALTH_OK"]
+  - id: load_step
+    type: shell
+    runner: srv-local-01
+    wait_for_signals: ["HEALTH_OK"]
+    env:
+      DB_PASSWORD: "${secret.fin_oracle_prod_pw}"
+    command: "/bin/echo loaded"

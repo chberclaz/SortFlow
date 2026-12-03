@@ -21,6 +21,8 @@ def main(argv: list[str] | None = None) -> int:
         port=args.port if args.port is not None else cfg.port,
         token=cfg.token,
         engine_api_url=args.engine_api_url or cfg.engine_api_url,
+        vault_file=cfg.vault_file,
+        gitops_root=cfg.gitops_root,
     )
     HubApp(cfg).start(blocking=True)
     return 0
